@@ -1,0 +1,42 @@
+name: Download shorts
+on:
+  push:
+    branches: [download-shorts]
+    paths: [tools/ids.txt, .github/workflows/download-shorts.yml]
+permissions:
+  contents: write
+jobs:
+  download:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: denoland/setup-deno@v2
+        with: { deno-version: v2.x }
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - run: pip install -q -U "yt-dlp[default]"
+      - name: Download (original English audio)
+        run: |
+          mkdir -p out
+          n=0
+          while read -r id; do
+            [ -z "$id" ] && continue
+            n=$((n+1)); p=$(printf '%02d' $n)
+            yt-dlp --no-progress \
+              -f "bv*+ba[format_note*=original]/bv*+ba[language^=en]/bv*+ba/b" \
+              --merge-output-format mp4 --write-info-json \
+              -o "out/${p}_%(id)s.%(ext)s" "https://www.youtube.com/shorts/$id" || echo "FAILED $id" >> out/failed.txt
+          done < tools/ids.txt
+          ls -la out
+      - name: Encrypt for the requester and push
+        run: |
+          tar -cf shorts.tar -C out .
+          openssl rand -out key.bin 32
+          openssl enc -aes-256-cbc -pbkdf2 -salt -in shorts.tar -out shorts.tar.enc -pass file:key.bin
+          openssl pkeyutl -encrypt -pubin -inkey tools/recipient_pub.pem -in key.bin -out key.bin.enc
+          rm key.bin shorts.tar
+          mkdir dist && split -b 90m shorts.tar.enc dist/shorts.tar.enc.part_ && mv key.bin.enc dist/
+          cd dist
+          git init -q -b shorts-enc
+          git config user.name github-actions && git config user.email github-actions@users.noreply.github.com
+          git add . && git commit -qm "Encrypted shorts bundle"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" shorts-enc
